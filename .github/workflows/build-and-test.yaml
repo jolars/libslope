@@ -156,6 +156,9 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
+    outputs:
+      release_created: ${{ steps.versionary.outputs.release_created }}
+      tag: ${{ steps.versionary.outputs.tag_name }}
 
     steps:
       - uses: actions/checkout@v7
@@ -168,3 +171,14 @@ jobs:
         uses: jolars/versionary@v1
         with:
           token: ${{ secrets.RELEASE_TOKEN }}
+
+  yggdrasil-reminder:
+    needs: versionary
+    if: needs.versionary.outputs.release_created == 'true'
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/yggdrasil-reminder.yml
+    with:
+      tag: ${{ needs.versionary.outputs.tag }}
+      create-issue: true
