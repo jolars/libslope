@@ -3,20 +3,13 @@ name: Yggdrasil reminder
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: libslope release tag (for example, v7.0.0)
-        type: string
-        required: true
-      create-issue:
-        description: Create an assigned issue in addition to previewing the recipe diff
+      update-issue:
+        description: Create or update the tracking issue for the latest stable release
         type: boolean
         default: false
   workflow_call:
     inputs:
-      tag:
-        type: string
-        required: true
-      create-issue:
+      update-issue:
         type: boolean
         default: false
 
@@ -28,15 +21,14 @@ jobs:
       contents: read
       issues: write
     concurrency:
-      group: yggdrasil-reminder-${{ inputs.tag }}-${{ inputs.create-issue }}
+      group: yggdrasil-reminder-${{ inputs.update-issue }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Preview the recipe update and optionally create an issue
+      - name: Preview the recipe update and optionally update the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
-          CREATE_ISSUE: ${{ inputs.create-issue }}
+          UPDATE_ISSUE: ${{ inputs.update-issue }}
         run: python3 .github/scripts/yggdrasil-reminder.py

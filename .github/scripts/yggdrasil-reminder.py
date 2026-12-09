@@ -8,12 +8,15 @@ import subprocess
 
 SOURCE_REPO = "jolars/libslope"
 SOURCE_URL = f"https://github.com/{SOURCE_REPO}"
+SOURCE_API = f"https://api.github.com/repos/{SOURCE_REPO}"
 RECIPE_PATH = "S/slope/build_tarballs.jl"
 RECIPE_URL = f"https://github.com/JuliaPackaging/Yggdrasil/blob/master/{RECIPE_PATH}"
 RECIPE_RAW_URL = (
     f"https://raw.githubusercontent.com/JuliaPackaging/Yggdrasil/master/{RECIPE_PATH}"
 )
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+ISSUE_TITLE = "Update slope_jll in Yggdrasil"
+ISSUE_VERSION = re.compile(rf"^<!-- libslope-yggdrasil: v({VERSION}) -->")
 VERSION_LINE = re.compile(rf'^(version[ \t]*=[ \t]*v")({VERSION})"', re.MULTILINE)
 SOURCE_PIN = re.compile(
     rf'(GitSource\(\s*"{re.escape(SOURCE_URL)}\.git",\s*")([0-9a-f]{{40}})"'
@@ -30,6 +33,10 @@ def get_public_url(url):
     )
 
 
+def version_key(version):
+    return tuple(map(int, version.split(".")))
+
+
 def recipe_diff(recipe, version, commit):
     versions = list(VERSION_LINE.finditer(recipe))
     pins = list(SOURCE_PIN.finditer(recipe))
@@ -39,7 +46,7 @@ def recipe_diff(recipe, version, commit):
     current_version = versions[0].group(2)
     if current_version == version and pins[0].group(2) != commit:
         raise ValueError(f"Yggdrasil already uses v{version} with a different commit.")
-    if tuple(map(int, current_version.split("."))) >= tuple(map(int, version.split("."))):
+    if version_key(current_version) >= version_key(version):
         return "", current_version
 
     updated = VERSION_LINE.sub(rf'\g<1>{version}"', recipe)
@@ -51,24 +58,57 @@ def recipe_diff(recipe, version, commit):
     return "".join(diff), current_version
 
 
-def main():
-    tag = os.environ["RELEASE_TAG"]
-    if not re.fullmatch(rf"v{VERSION}", tag):
-        raise ValueError("Enter a stable libslope tag such as v7.0.0.")
+def update_tracking_issue(repository, version, body):
+    endpoint = f"repos/{repository}/issues"
+    pages = json.loads(subprocess.check_output(
+        ["gh", "api", "--paginate", "--slurp", f"{endpoint}?state=all&per_page=100"],
+        text=True,
+    ))
+    for page in pages:
+        for issue in page:
+            author = (issue.get("user") or {}).get("login")
+            tracked_version = ISSUE_VERSION.match(issue.get("body") or "")
+            if author != "github-actions[bot]" or "pull_request" in issue or not tracked_version:
+                continue
+            if version_key(tracked_version[1]) >= version_key(version):
+                return issue["html_url"]
 
-    commit_url = f"https://api.github.com/repos/{SOURCE_REPO}/commits/tags/{tag}"
-    release_commit = json.loads(get_public_url(commit_url))
+            return subprocess.check_output(
+                [
+                    "gh", "api", "--method", "PATCH", f"{endpoint}/{issue['number']}",
+                    "-f", f"body={body}", "-f", "state=open", "--jq", ".html_url",
+                ],
+                text=True,
+            ).strip()
+
+    return subprocess.check_output(
+        [
+            "gh", "api", "--method", "POST", endpoint,
+            "-f", "assignees[]=jolars", "-f", f"title={ISSUE_TITLE}", "-f", f"body={body}",
+            "--jq", ".html_url",
+        ],
+        text=True,
+    ).strip()
+
+
+def main():
+    tag = json.loads(get_public_url(f"{SOURCE_API}/releases/latest")).get("tag_name", "")
+    if not re.fullmatch(rf"v{VERSION}", tag):
+        raise ValueError(f"Unexpected libslope release tag {tag!r}.")
+
+    version = tag[1:]
+    release_commit = json.loads(get_public_url(f"{SOURCE_API}/commits/tags/{tag}"))
     commit = release_commit.get("sha", "")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError(f"GitHub did not return a commit SHA for {tag}.")
-    diff, current_version = recipe_diff(get_public_url(RECIPE_RAW_URL), tag[1:], commit)
+    diff, current_version = recipe_diff(get_public_url(RECIPE_RAW_URL), version, commit)
     summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
     if not diff:
         summary.write_text(f"The [Yggdrasil recipe]({RECIPE_URL}) already targets v{current_version}.\n")
         return
 
-    title = f"Update slope_jll for libslope {tag}"
-    body = f"""[libslope {tag}]({SOURCE_URL}/releases/tag/{tag}) is available.
+    body = f"""<!-- libslope-yggdrasil: {tag} -->
+[libslope {tag}]({SOURCE_URL}/releases/tag/{tag}) is available.
 The [Yggdrasil recipe]({RECIPE_URL}) currently targets v{current_version}.
 
 - [ ] Review the release notes and CxxWrap dependencies, then submit the Yggdrasil PR.
@@ -78,35 +118,11 @@ The [Yggdrasil recipe]({RECIPE_URL}) currently targets v{current_version}.
 ```diff
 {diff}```
 """
-    summary.write_text(f"## {title}\n\n{body}")
-    if os.environ["CREATE_ISSUE"] != "true":
-        return
-
-    repository = os.environ["GITHUB_REPOSITORY"]
-    issues = subprocess.check_output(
-        [
-            "gh", "api", "--paginate", f"repos/{repository}/issues?state=all&per_page=100",
-            "--jq", '.[] | select(.pull_request == null) | [.title, .html_url] | @tsv',
-        ],
-        text=True,
-    )
-    for issue in issues.splitlines():
-        issue_title, url = issue.split("\t", 1)
-        if issue_title == title:
-            with summary.open("a") as output:
-                output.write(f"\n[Existing reminder]({url})\n")
-            return
-
-    url = subprocess.check_output(
-        [
-            "gh", "api", "--method", "POST", f"repos/{repository}/issues",
-            "-f", "assignees[]=jolars", "-f", f"title={title}", "-f", f"body={body}",
-            "--jq", ".html_url",
-        ],
-        text=True,
-    ).strip()
-    with summary.open("a") as output:
-        output.write(f"\n[Reminder issue]({url})\n")
+    summary.write_text(f"## {ISSUE_TITLE}\n\n{body}")
+    if os.environ["UPDATE_ISSUE"] == "true":
+        url = update_tracking_issue(os.environ["GITHUB_REPOSITORY"], version, body)
+        with summary.open("a") as output:
+            output.write(f"\n[Tracking issue]({url})\n")
 
 
 if __name__ == "__main__":

@@ -158,7 +158,6 @@ jobs:
       pull-requests: write
     outputs:
       release_created: ${{ steps.versionary.outputs.release_created }}
-      tag: ${{ steps.versionary.outputs.tag_name }}
 
     steps:
       - uses: actions/checkout@v7
@@ -180,5 +179,4 @@ jobs:
       issues: write
     uses: ./.github/workflows/yggdrasil-reminder.yml
     with:
-      tag: ${{ needs.versionary.outputs.tag }}
-      create-issue: true
+      update-issue: true
