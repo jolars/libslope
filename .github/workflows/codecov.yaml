@@ -24,7 +24,7 @@ jobs:
       - name: Setup cmake
         uses: jwlawson/actions-setup-cmake@v2.2
         with:
-          cmake-version: "3.25"
+          cmake-version: "4.5"
 
       - name: Configure CMake with Coverage
         run: cmake -B build -S . -DBUILD_TESTING=ON -DENABLE_COVERAGE=ON
